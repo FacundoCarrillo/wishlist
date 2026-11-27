@@ -1,15 +1,10 @@
 -- ============================================================================
--- PrecioRadar (mi-wishlist) - Esquema completo y políticas RLS para Supabase
--- Copiar y pegar directamente en el SQL Editor de Supabase (idempotente)
+-- PrecioRadar (mi-wishlist) - Esquema de producción y políticas RLS (Supabase)
+-- Sincronizado con la migración init_precioradar_schema
 -- ============================================================================
 
 create extension if not exists "pgcrypto";
 
--- ============================================================================
--- 1. TABLAS
--- ============================================================================
-
--- Catálogo compartido de productos monitoreados
 create table if not exists public.products (
   id uuid primary key default gen_random_uuid(),
   url text not null unique,
@@ -22,7 +17,6 @@ create table if not exists public.products (
   created_at timestamptz not null default now()
 );
 
--- Historial de precios por producto
 create table if not exists public.price_history (
   id uuid primary key default gen_random_uuid(),
   product_id uuid not null references public.products(id) on delete cascade,
@@ -30,7 +24,6 @@ create table if not exists public.price_history (
   recorded_at timestamptz not null default now()
 );
 
--- Ítems de la wishlist asociados a cada usuario autenticado
 create table if not exists public.wishlist_items (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
@@ -43,17 +36,6 @@ create table if not exists public.wishlist_items (
   constraint wishlist_items_user_product_unique unique (user_id, product_id)
 );
 
--- Migraciones idempotentes por si wishlist_items fue creada en fases previas
-alter table public.wishlist_items
-  add column if not exists collection_name text not null default 'Setup';
-
-alter table public.wishlist_items
-  add column if not exists alert_email text;
-
-alter table public.wishlist_items
-  add column if not exists last_notified_price numeric;
-
--- Listas públicas compartibles (/lista/[slug]) con Modo Regalo
 create table if not exists public.shared_lists (
   id uuid primary key default gen_random_uuid(),
   slug text not null unique,
@@ -63,7 +45,6 @@ create table if not exists public.shared_lists (
   created_at timestamptz not null default now()
 );
 
--- Registro de clics salientes hacia tiendas (analítica de conversión /go/[id])
 create table if not exists public.outbound_clicks (
   id uuid primary key default gen_random_uuid(),
   product_id uuid references public.products(id) on delete set null,
@@ -71,10 +52,6 @@ create table if not exists public.outbound_clicks (
   destination_url text not null,
   clicked_at timestamptz not null default now()
 );
-
--- ============================================================================
--- 2. ÍNDICES DE RENDIMIENTO
--- ============================================================================
 
 create index if not exists idx_products_store_domain
   on public.products (store_domain);
@@ -94,12 +71,21 @@ create index if not exists idx_wishlist_items_product_id
 create index if not exists idx_shared_lists_slug
   on public.shared_lists (slug);
 
+create index if not exists idx_shared_lists_user_id
+  on public.shared_lists (user_id);
+
+create index if not exists idx_outbound_clicks_product_id
+  on public.outbound_clicks (product_id);
+
 create index if not exists idx_outbound_clicks_store_domain
   on public.outbound_clicks (store_domain, clicked_at desc);
 
--- ============================================================================
--- 3. ROW LEVEL SECURITY (RLS)
--- ============================================================================
+grant usage on schema public to anon, authenticated;
+grant select on public.products, public.price_history, public.shared_lists to anon, authenticated;
+grant insert, update on public.products to authenticated;
+grant insert on public.price_history to authenticated;
+grant select, insert, update, delete on public.wishlist_items to authenticated;
+grant insert on public.shared_lists, public.outbound_clicks to anon, authenticated;
 
 alter table public.products enable row level security;
 alter table public.price_history enable row level security;
@@ -107,7 +93,6 @@ alter table public.wishlist_items enable row level security;
 alter table public.shared_lists enable row level security;
 alter table public.outbound_clicks enable row level security;
 
--- Políticas para public.products
 drop policy if exists "products_select_public" on public.products;
 create policy "products_select_public"
   on public.products
@@ -120,17 +105,16 @@ create policy "products_insert_authenticated"
   on public.products
   for insert
   to authenticated
-  with check (true);
+  with check (url like 'http%' and current_price >= 0);
 
 drop policy if exists "products_update_authenticated" on public.products;
 create policy "products_update_authenticated"
   on public.products
   for update
   to authenticated
-  using (true)
-  with check (true);
+  using (url like 'http%')
+  with check (url like 'http%' and current_price >= 0);
 
--- Políticas para public.price_history
 drop policy if exists "price_history_select_public" on public.price_history;
 create policy "price_history_select_public"
   on public.price_history
@@ -143,9 +127,8 @@ create policy "price_history_insert_authenticated"
   on public.price_history
   for insert
   to authenticated
-  with check (true);
+  with check (price >= 0);
 
--- Políticas estrictas para public.wishlist_items
 drop policy if exists "wishlist_items_select_own" on public.wishlist_items;
 create policy "wishlist_items_select_own"
   on public.wishlist_items
@@ -175,7 +158,6 @@ create policy "wishlist_items_delete_own"
   to authenticated
   using ((select auth.uid()) = user_id);
 
--- Políticas para public.shared_lists (lectura pública por link; creación abierta)
 drop policy if exists "shared_lists_select_public" on public.shared_lists;
 create policy "shared_lists_select_public"
   on public.shared_lists
@@ -183,17 +165,22 @@ create policy "shared_lists_select_public"
   to anon, authenticated
   using (true);
 
-drop policy if exists "shared_lists_insert_all" on public.shared_lists;
-create policy "shared_lists_insert_all"
+drop policy if exists "shared_lists_insert_valid" on public.shared_lists;
+create policy "shared_lists_insert_valid"
   on public.shared_lists
   for insert
   to anon, authenticated
-  with check (true);
+  with check (
+    length(slug) >= 3
+    and (user_id is null or (select auth.uid()) = user_id)
+  );
 
--- Políticas para public.outbound_clicks
-drop policy if exists "outbound_clicks_insert_all" on public.outbound_clicks;
-create policy "outbound_clicks_insert_all"
+drop policy if exists "outbound_clicks_insert_valid" on public.outbound_clicks;
+create policy "outbound_clicks_insert_valid"
   on public.outbound_clicks
   for insert
   to anon, authenticated
-  with check (true);
+  with check (
+    length(store_domain) > 0
+    and destination_url like 'http%'
+  );
