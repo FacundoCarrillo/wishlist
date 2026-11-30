@@ -10,7 +10,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         error:
-          "El cuerpo de la petición debe ser JSON válido con { title, currentUrl, currency }.",
+          "El cuerpo de la petición debe ser JSON válido con { title, currentUrl?, currency? }.",
       },
       { status: 400 }
     );
@@ -32,20 +32,21 @@ export async function POST(request: Request) {
       ? record.currency.trim().toUpperCase()
       : "ARS";
   const currentPrice =
-    typeof record.currentPrice === "number" && Number.isFinite(record.currentPrice)
+    typeof record.currentPrice === "number" &&
+    Number.isFinite(record.currentPrice)
       ? record.currentPrice
       : undefined;
 
-  if (!title || !currentUrl) {
+  if (!title) {
     return NextResponse.json(
-      { error: "Los campos 'title' y 'currentUrl' son obligatorios." },
+      { error: "El campo 'title' es obligatorio." },
       { status: 400 }
     );
   }
 
   const result = await searchProductAcrossStores({
     title,
-    currentUrl,
+    currentUrl: currentUrl || undefined,
     currency,
     currentPrice,
   });

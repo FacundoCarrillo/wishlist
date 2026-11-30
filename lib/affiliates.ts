@@ -1,3 +1,5 @@
+import { findStoreInDirectory } from "@/lib/stores-directory";
+
 const SECOND_LEVEL_TLDS = new Set([
   "com",
   "co",
@@ -106,6 +108,9 @@ function getAwinMerchantId(storeDomain: string): string | null {
 
 function isAwinStore(storeDomain: string): boolean {
   if (AWIN_STORE_DOMAINS.has(storeDomain)) return true;
+  if (findStoreInDirectory(storeDomain)?.affiliateNetwork === "awin") {
+    return true;
+  }
   return getAwinMerchantId(storeDomain) !== null;
 }
 

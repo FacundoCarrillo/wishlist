@@ -6,6 +6,16 @@ import type { Database } from "@/lib/supabase/types";
  * Refresca la sesión de Supabase en el proxy de Next.js 16 (`proxy.ts`).
  */
 export async function updateSession(request: NextRequest) {
+  // Si Supabase redirige ?code= a la raíz (/) en vez de /auth/callback, reenviarlo automáticamente
+  if (
+    request.nextUrl.pathname === "/" &&
+    request.nextUrl.searchParams.has("code")
+  ) {
+    const callbackUrl = request.nextUrl.clone();
+    callbackUrl.pathname = "/auth/callback";
+    return NextResponse.redirect(callbackUrl);
+  }
+
   let supabaseResponse = NextResponse.next({
     request,
   });

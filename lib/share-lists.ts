@@ -1,3 +1,8 @@
+import {
+  detectInstallmentsBadge,
+  type CoverThemeId,
+  type WishlistEventType,
+} from "@/lib/event-lists";
 import type { WishlistProduct } from "@/lib/wishlist";
 
 export interface SharedWishlistItem {
@@ -9,10 +14,19 @@ export interface SharedWishlistItem {
   c: string; // currency
   m: string; // imageUrl
   u: string; // productUrl
+  q?: string; // installments badge (cuotas)
 }
 
 export interface SharedWishlistPayload {
   t: string; // title
+  et?: WishlistEventType; // eventType
+  ed?: string; // eventDate (YYYY-MM-DD)
+  ct?: CoverThemeId; // coverTheme
+  cb?: string; // customBannerUrl
+  wm?: string; // welcomeMessage
+  ha?: boolean; // hasShippingAddress
+  sa?: string; // fallback shippingAddress (only used if cloud DB unavailable)
+  sm?: boolean; // surpriseMode
   items: SharedWishlistItem[];
 }
 
@@ -23,23 +37,29 @@ export function generateShareSlug(title: string): string {
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 24);
+    .slice(0, 28);
 
   const randomSuffix = Math.random().toString(36).slice(2, 6);
-  return `${normalized || "wishlist"}-${randomSuffix}`;
+  return `${normalized || "lista-regalos"}-${randomSuffix}`;
 }
 
-export function toSharedItems(products: WishlistProduct[]): SharedWishlistItem[] {
-  return products.slice(0, 24).map((prod) => ({
-    i: prod.id,
-    n: prod.name.slice(0, 110),
-    s: prod.store,
-    p: prod.currentPrice,
-    o: prod.previousPrice,
-    c: prod.currency,
-    m: prod.imageUrl,
-    u: prod.productUrl,
-  }));
+export function toSharedItems(
+  products: WishlistProduct[]
+): SharedWishlistItem[] {
+  return products.slice(0, 30).map((prod) => {
+    const inst = detectInstallmentsBadge(prod);
+    return {
+      i: prod.id,
+      n: prod.name.slice(0, 110),
+      s: prod.store,
+      p: prod.currentPrice,
+      o: prod.previousPrice,
+      c: prod.currency,
+      m: prod.imageUrl,
+      u: prod.productUrl,
+      ...(inst ? { q: inst } : {}),
+    };
+  });
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {
@@ -47,7 +67,10 @@ function bytesToBase64Url(bytes: Uint8Array): string {
   for (let i = 0; i < bytes.length; i++) {
     binary += String.fromCharCode(bytes[i]!);
   }
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
 }
 
 function base64UrlToBytes(base64Url: string): Uint8Array {
@@ -63,7 +86,9 @@ function base64UrlToBytes(base64Url: string): Uint8Array {
   return bytes;
 }
 
-export function encodeSharedListSnapshot(payload: SharedWishlistPayload): string {
+export function encodeSharedListSnapshot(
+  payload: SharedWishlistPayload
+): string {
   const json = JSON.stringify(payload);
   const bytes = new TextEncoder().encode(json);
   return bytesToBase64Url(bytes);

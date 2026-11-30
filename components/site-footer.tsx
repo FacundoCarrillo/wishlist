@@ -5,7 +5,7 @@ export function SiteFooter() {
   const currentYear = 2026;
 
   return (
-    <footer className="border-t border-border/80 bg-card/50 text-muted-foreground">
+    <footer className="border-t border-border bg-card text-muted-foreground">
       <div className="mx-auto flex max-w-6xl flex-col gap-6 px-4 py-8 sm:px-6 sm:py-10">
         {/* Top Row: Brand & Legal Navigation */}
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
@@ -48,7 +48,7 @@ export function SiteFooter() {
         </div>
 
         {/* Mandatory Affiliate Disclosure Box */}
-        <div className="rounded-xl border border-border/70 bg-muted/35 px-4 py-3 text-xs leading-relaxed text-muted-foreground">
+        <div className="rounded-xl border border-border bg-secondary/50 px-4 py-3 text-xs leading-relaxed text-muted-foreground">
           <p>
             PrecioRadar participa en programas de marketing de afiliados y puede
             recibir una comisión por compras calificadas realizadas a través de

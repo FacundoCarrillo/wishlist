@@ -14,8 +14,10 @@ export interface WishlistProduct {
   category: string;
   collection: string;
   targetPrice?: number | null;
+  notifyInstallments?: boolean;
+  alertWhatsapp?: string | null;
   comparedOffers?: StoreOffer[];
-  comparisonSource?: "serper" | "live_catalog";
+  comparisonSource?: "serper_hybrid" | "live_and_rubro" | "serper" | "live_catalog";
   imageUrl: string;
   productUrl: string;
   currency: string;
@@ -463,24 +465,63 @@ export function getStoreFaviconByDomain(storeDomain: string): string {
   return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(storeDomain)}&sz=32`;
 }
 
+const RECOGNIZED_BARE_TLDS = new Set([
+  "com",
+  "ar",
+  "net",
+  "org",
+  "es",
+  "cl",
+  "mx",
+  "br",
+  "uy",
+  "co",
+  "pe",
+  "us",
+  "uk",
+  "de",
+  "fr",
+  "it",
+  "io",
+  "shop",
+  "store",
+  "tech",
+  "me",
+  "tv",
+  "info",
+  "biz",
+  "edu",
+  "gov",
+]);
+
 export function parseProductUrl(rawUrl: string): {
   valid: boolean;
   storeName: string;
   normalizedUrl: string;
 } {
   const trimmed = rawUrl.trim();
-  if (!trimmed) {
+  if (!trimmed || /\s/.test(trimmed)) {
     return { valid: false, storeName: "", normalizedUrl: "" };
   }
 
-  const withProtocol = /^https?:\/\//i.test(trimmed)
-    ? trimmed
-    : `https://${trimmed}`;
+  const hasExplicitProtocol = /^https?:\/\//i.test(trimmed);
+  const startsWithWww = /^www\./i.test(trimmed);
+  const withProtocol = hasExplicitProtocol ? trimmed : `https://${trimmed}`;
 
   try {
     const parsed = new URL(withProtocol);
-    if (!parsed.hostname.includes(".")) {
+    if (
+      !parsed.hostname.includes(".") ||
+      !/\.[a-z]{2,}$/i.test(parsed.hostname)
+    ) {
       return { valid: false, storeName: "", normalizedUrl: "" };
+    }
+
+    if (!hasExplicitProtocol && !startsWithWww) {
+      const tld = parsed.hostname.split(".").pop()?.toLowerCase() ?? "";
+      if (!RECOGNIZED_BARE_TLDS.has(tld)) {
+        return { valid: false, storeName: "", normalizedUrl: "" };
+      }
     }
 
     const host = parsed.hostname.replace(/^www\./i, "");
@@ -496,6 +537,17 @@ export function parseProductUrl(rawUrl: string): {
   } catch {
     return { valid: false, storeName: "", normalizedUrl: "" };
   }
+}
+
+/**
+ * Detecta si la entrada en la barra principal corresponde a una URL / dominio
+ * (ej. "https://...", "http://...", "fravega.com/p/...") o a una búsqueda de texto libre.
+ */
+export function isLikelyUrlInput(rawInput: string): boolean {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return false;
+  if (/^https?:\/\//i.test(trimmed)) return true;
+  return parseProductUrl(trimmed).valid;
 }
 
 export function createWishlistProductFromScrape(

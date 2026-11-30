@@ -1,6 +1,8 @@
 "use client";
 
-import { useId, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
+import { motion } from "framer-motion";
+import { AnimatedPrice } from "@/components/animated-price";
 import {
   formatPrice,
   getPriceStats,
@@ -27,16 +29,16 @@ export function PriceSparkline({
 
   const strokeClass =
     kind === "historic_low" || kind === "good_moment"
-      ? "stroke-emerald-500 dark:stroke-emerald-400"
+      ? "stroke-[#16A34A]"
       : kind === "inflated"
-        ? "stroke-amber-500 dark:stroke-amber-400"
-        : "stroke-muted-foreground/60";
+        ? "stroke-[#FF4F00]"
+        : "stroke-muted-foreground/70";
 
   const dotClass =
     kind === "historic_low" || kind === "good_moment"
-      ? "fill-emerald-500 dark:fill-emerald-400"
+      ? "fill-[#16A34A]"
       : kind === "inflated"
-        ? "fill-amber-500 dark:fill-amber-400"
+        ? "fill-[#FF4F00]"
         : "fill-muted-foreground";
 
   if (history.length <= 1) {
@@ -72,12 +74,9 @@ export function PriceSparkline({
   const span = Math.max(max - min, 1);
 
   const coords = history.map((point, index) => {
-    const x =
-      padX + (index / (history.length - 1)) * (width - padX * 2);
+    const x = padX + (index / (history.length - 1)) * (width - padX * 2);
     const y =
-      height -
-      padY -
-      ((point.price - min) / span) * (height - padY * 2);
+      height - padY - ((point.price - min) / span) * (height - padY * 2);
     return { x, y };
   });
 
@@ -122,7 +121,6 @@ export function InteractivePriceChart({
   currency,
   kind,
 }: InteractivePriceChartProps) {
-  const gradientId = useId();
   const [rangeFilter, setRangeFilter] = useState<RangeFilter>("all");
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
 
@@ -151,26 +149,26 @@ export function InteractivePriceChart({
   const isInflated = kind === "inflated";
 
   const strokeColor = isPositiveSignal
-    ? "#10b981"
+    ? "#16A34A"
     : isInflated
-      ? "#f59e0b"
-      : "#6366f1";
+      ? "#FF4F00"
+      : "#71717A";
 
   if (visibleHistory.length <= 1) {
     const onlyPoint = visibleHistory[0];
     return (
-      <div className="rounded-xl border bg-muted/25 p-4">
-        <div className="flex items-center justify-between text-xs text-muted-foreground">
-          <span>Primer registro capturado</span>
-          <span className="font-medium text-foreground tabular-nums">
+      <div className="rounded-xl border border-border bg-secondary/40 p-4">
+        <div className="flex items-center justify-between font-mono text-xs text-muted-foreground uppercase">
+          <span>PRIMER REGISTRO CAPTURADO</span>
+          <span className="font-semibold text-foreground tabular-nums">
             {onlyPoint ? formatPrice(onlyPoint.price, currency) : "—"}
           </span>
         </div>
         <div className="my-5 flex flex-col items-center justify-center gap-2 py-4 text-center">
           <div className="flex items-center gap-2">
-            <span className="size-2.5 animate-pulse rounded-full bg-primary" />
-            <span className="text-sm font-medium">
-              Monitoreo activo iniciado hoy
+            <span className="size-2 animate-pulse rounded-full bg-[#FF4F00]" />
+            <span className="font-mono text-xs font-semibold tracking-wider uppercase">
+              MONITOREO ACTIVO INICIADO HOY
             </span>
           </div>
           <p className="max-w-xs text-xs text-muted-foreground">
@@ -195,9 +193,7 @@ export function InteractivePriceChart({
     ((price - paddedMin) / effectiveSpan) * innerHeight;
 
   const points = visibleHistory.map((item, idx) => {
-    const x =
-      padLeft +
-      (idx / (visibleHistory.length - 1)) * innerWidth;
+    const x = padLeft + (idx / (visibleHistory.length - 1)) * innerWidth;
     const y = toY(item.price);
     return { ...item, x, y, idx };
   });
@@ -220,58 +216,74 @@ export function InteractivePriceChart({
       : lastPt;
 
   return (
-    <div className="space-y-3 rounded-xl border bg-card/60 p-4">
-      {/* Header readout + period pills */}
+    <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+      {/* Header readout con Odómetro + Selector con layoutId */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+          <p className="font-mono text-[10px] font-semibold tracking-wider text-muted-foreground uppercase tabular-nums">
             {hoveredIndex !== null
-              ? `Registro · ${activePoint.date}`
-              : `Precio actual · ${lastPt.date}`}
+              ? `REGISTRO · ${activePoint.date}`
+              : `PRECIO ACTUAL · ${lastPt.date}`}
           </p>
           <div className="mt-0.5 flex items-baseline gap-2">
-            <span className="text-lg font-bold tracking-tight tabular-nums">
-              {formatPrice(activePoint.price, currency)}
-            </span>
+            <AnimatedPrice
+              value={activePoint.price}
+              currency={currency}
+              className="text-lg font-bold tracking-tight"
+            />
             {stats.average > 0 && (
-              <span className="text-xs text-muted-foreground tabular-nums">
-                Prom: {formatPrice(stats.average, currency)}
+              <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                PROM: {formatPrice(stats.average, currency)}
               </span>
             )}
           </div>
         </div>
 
         {history.length > 3 && (
-          <div className="inline-flex rounded-lg border bg-muted/50 p-0.5 text-xs">
+          <div className="inline-flex rounded-lg border border-border bg-secondary p-0.5 font-mono text-[11px]">
             {(
               [
-                { id: "30d", label: "Reciente" },
-                { id: "90d", label: "6 reg." },
-                { id: "all", label: "Todo" },
+                { id: "30d", label: "RECIENTE" },
+                { id: "90d", label: "6 REG." },
+                { id: "all", label: "TODO" },
               ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  setRangeFilter(tab.id);
-                  setHoveredIndex(null);
-                }}
-                className={cn(
-                  "rounded-md px-2.5 py-1 font-medium transition-colors",
-                  rangeFilter === tab.id
-                    ? "bg-background text-foreground shadow-2xs"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                {tab.label}
-              </button>
-            ))}
+            ).map((tab) => {
+              const isSelected = rangeFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setRangeFilter(tab.id);
+                    setHoveredIndex(null);
+                  }}
+                  className={cn(
+                    "relative rounded-md px-2.5 py-1 font-semibold transition-colors",
+                    isSelected
+                      ? "text-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  {isSelected ? (
+                    <motion.span
+                      layoutId="chart-range-indicator"
+                      transition={{
+                        type: "spring",
+                        stiffness: 380,
+                        damping: 30,
+                      }}
+                      className="pointer-events-none absolute inset-0 rounded-md border border-border bg-card"
+                    />
+                  ) : null}
+                  <span className="relative z-10">{tab.label}</span>
+                </button>
+              );
+            })}
           </div>
         )}
       </div>
 
-      {/* Responsive SVG Area Chart */}
+      {/* Gráfico técnico de línea + relleno sólido sutil sin degradados */}
       <div
         className="relative select-none"
         onMouseLeave={() => setHoveredIndex(null)}
@@ -282,14 +294,6 @@ export function InteractivePriceChart({
           role="img"
           aria-label="Gráfico de evolución de precios"
         >
-          <defs>
-            <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={strokeColor} stopOpacity={0.26} />
-              <stop offset="100%" stopColor={strokeColor} stopOpacity={0.0} />
-            </linearGradient>
-          </defs>
-
-          {/* Average dashed reference line */}
           <line
             x1={padLeft}
             y1={avgY}
@@ -297,23 +301,20 @@ export function InteractivePriceChart({
             y2={avgY}
             strokeDasharray="4 4"
             strokeWidth={1}
-            className="stroke-muted-foreground/35"
+            className="stroke-border"
           />
 
-          {/* Area under curve */}
-          <path d={areaPath} fill={`url(#${gradientId})`} />
+          <path d={areaPath} fill={strokeColor} fillOpacity={0.07} />
 
-          {/* Smooth trend line */}
           <path
             d={linePath}
             fill="none"
             stroke={strokeColor}
-            strokeWidth={2.25}
+            strokeWidth={2}
             strokeLinecap="round"
             strokeLinejoin="round"
           />
 
-          {/* Active vertical guide */}
           {hoveredIndex !== null && (
             <line
               x1={activePoint.x}
@@ -322,11 +323,10 @@ export function InteractivePriceChart({
               y2={padTop + innerHeight}
               strokeWidth={1}
               strokeDasharray="2 2"
-              className="stroke-foreground/30"
+              className="stroke-foreground/40"
             />
           )}
 
-          {/* Data points & X-axis labels */}
           {points.map((pt) => {
             const isLowest = pt.price === stats.lowest;
             const isActive = pt.idx === activePoint.idx;
@@ -337,11 +337,10 @@ export function InteractivePriceChart({
                 <circle
                   cx={pt.x}
                   cy={pt.y}
-                  r={isActive ? 5 : isLowest ? 4 : 3}
-                  fill={isActive ? strokeColor : "var(--background)"}
+                  r={isActive ? 4.5 : isLowest ? 3.5 : 2.75}
+                  fill={isActive ? strokeColor : "var(--card)"}
                   stroke={strokeColor}
-                  strokeWidth={isActive ? 2.5 : 2}
-                  className="transition-all duration-150"
+                  strokeWidth={2}
                 />
 
                 <text
@@ -355,14 +354,13 @@ export function InteractivePriceChart({
                         : "middle"
                   }
                   className={cn(
-                    "fill-muted-foreground text-[11px]",
-                    isActive && "fill-foreground font-medium"
+                    "fill-muted-foreground font-mono text-[10px] tabular-nums",
+                    isActive && "fill-foreground font-semibold"
                   )}
                 >
                   {pt.date}
                 </text>
 
-                {/* Invisible hit zone for smooth hover/tap */}
                 <rect
                   x={pt.x - sliceWidth / 2}
                   y={0}

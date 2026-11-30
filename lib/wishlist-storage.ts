@@ -1,5 +1,11 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/lib/supabase/types";
+import type {
+  CollectionEventConfig,
+  CoverThemeId,
+  GiftClaimRecord,
+  WishlistEventType,
+} from "@/lib/event-lists";
 import {
   DEFAULT_COLLECTIONS,
   type PricePoint,
@@ -8,6 +14,28 @@ import {
 
 const LOCAL_PRODUCTS_KEY = "precioradar_wishlist_items_v2";
 const LOCAL_COLLECTIONS_KEY = "precioradar_collections_v2";
+const LOCAL_COLLECTION_CONFIGS_KEY = "precioradar_collection_configs_v1";
+
+const DEFAULT_COLLECTION_CONFIGS: Record<string, CollectionEventConfig> = {
+  Cumpleaños: {
+    eventType: "cumpleanos",
+    coverTheme: "celebration",
+    welcomeMessage:
+      "¡Hola! Si querés regalarme algo para mi cumple, acá tenés ideas de todos los precios 🎈",
+  },
+  "Regalos de Casamiento": {
+    eventType: "casamiento",
+    coverTheme: "wedding",
+    welcomeMessage:
+      "¡Nos casamos! Gracias por acompañarnos en esta etapa. Acá dejamos nuestra lista para nuestro hogar ✨",
+  },
+  "Baby Shower": {
+    eventType: "baby_shower",
+    coverTheme: "baby",
+    welcomeMessage:
+      "¡Qué alegría esperar al bebé con ustedes! Acá anotamos lo que más vamos a necesitar 🧸",
+  },
+};
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -21,12 +49,14 @@ export function loadLocalWishlistState(
 ): {
   products: WishlistProduct[];
   collections: string[];
+  collectionConfigs: Record<string, CollectionEventConfig>;
   hasSavedProducts: boolean;
 } {
   if (typeof window === "undefined") {
     return {
       products: fallbackProducts,
       collections: [...DEFAULT_COLLECTIONS],
+      collectionConfigs: { ...DEFAULT_COLLECTION_CONFIGS },
       hasSavedProducts: false,
     };
   }
@@ -51,6 +81,26 @@ export function loadLocalWishlistState(
     // Mantener colecciones por defecto si el JSON local es inválido
   }
 
+  let collectionConfigs: Record<string, CollectionEventConfig> = {
+    ...DEFAULT_COLLECTION_CONFIGS,
+  };
+  try {
+    const rawConfigs = window.localStorage.getItem(
+      LOCAL_COLLECTION_CONFIGS_KEY
+    );
+    if (rawConfigs) {
+      const parsed = JSON.parse(rawConfigs) as unknown;
+      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+        collectionConfigs = {
+          ...DEFAULT_COLLECTION_CONFIGS,
+          ...(parsed as Record<string, CollectionEventConfig>),
+        };
+      }
+    }
+  } catch {
+    // Mantener configuraciones por defecto
+  }
+
   try {
     const rawProducts = window.localStorage.getItem(LOCAL_PRODUCTS_KEY);
     if (rawProducts) {
@@ -60,7 +110,12 @@ export function loadLocalWishlistState(
           const hasLegacySimulated =
             (item as { comparisonSource?: string }).comparisonSource ===
               "simulated" ||
-            item.comparedOffers?.some((o) => o.id.startsWith("sim-"));
+            item.comparedOffers?.some(
+              (o) =>
+                o.id.startsWith("sim-") ||
+                typeof (o as { shippingInfo?: unknown }).shippingInfo !==
+                  "string"
+            );
 
           return {
             ...item,
@@ -74,6 +129,7 @@ export function loadLocalWishlistState(
         return {
           products: sanitized,
           collections,
+          collectionConfigs,
           hasSavedProducts: true,
         };
       }
@@ -85,13 +141,15 @@ export function loadLocalWishlistState(
   return {
     products: fallbackProducts,
     collections,
+    collectionConfigs,
     hasSavedProducts: false,
   };
 }
 
 export function saveLocalWishlistState(
   products: WishlistProduct[],
-  collections: string[]
+  collections: string[],
+  collectionConfigs?: Record<string, CollectionEventConfig>
 ): void {
   if (typeof window === "undefined") return;
   try {
@@ -100,6 +158,12 @@ export function saveLocalWishlistState(
       LOCAL_COLLECTIONS_KEY,
       JSON.stringify(collections)
     );
+    if (collectionConfigs) {
+      window.localStorage.setItem(
+        LOCAL_COLLECTION_CONFIGS_KEY,
+        JSON.stringify(collectionConfigs)
+      );
+    }
   } catch {
     // Ignorar cuota excedida o modo incógnito restringido
   }
@@ -140,6 +204,8 @@ interface CloudWishlistQueryRow {
   id: string;
   collection_name?: string;
   target_price: number | null;
+  alert_whatsapp?: string | null;
+  notify_installments?: boolean;
   created_at: string;
   products: {
     id: string;
@@ -167,14 +233,17 @@ export async function fetchCloudWishlist(
   const { data, error } = await supabase
     .from("wishlist_items")
     .select(
-      "id, collection_name, target_price, created_at, products ( id, url, title, image_url, store_domain, current_price, currency, last_checked_at, price_history ( price, recorded_at ) )"
+      "id, collection_name, target_price, alert_whatsapp, notify_installments, created_at, products ( id, url, title, image_url, store_domain, current_price, currency, last_checked_at, price_history ( price, recorded_at ) )"
     )
     .eq("user_id", userId)
     .order("created_at", { ascending: false });
 
   if (error) {
-    // Si aún no se ejecutó la migración de collection_name, reintentar sin esa columna
-    if (error.code === "42703" || error.message.includes("collection_name")) {
+    if (
+      error.code === "42703" ||
+      error.message.includes("collection_name") ||
+      error.message.includes("alert_whatsapp")
+    ) {
       const retry = await supabase
         .from("wishlist_items")
         .select(
@@ -242,6 +311,8 @@ function mapCloudRowsToWishlist(
       category: "Sincronizado",
       collection: row.collection_name?.trim() || "Setup",
       targetPrice: row.target_price !== null ? Number(row.target_price) : null,
+      alertWhatsapp: row.alert_whatsapp ?? null,
+      notifyInstallments: Boolean(row.notify_installments),
       imageUrl: prod.image_url ?? "",
       productUrl: prod.url,
       currency: prod.currency,
@@ -261,7 +332,6 @@ export async function syncProductToCloud(
   product: WishlistProduct,
   userEmail?: string | null
 ): Promise<{ productId: string | null; wishlistItemId: string | null }> {
-  // 1. Upsert en catálogo público products
   const { data: upsertedProduct, error: productError } = await supabase
     .from("products")
     .upsert(
@@ -285,13 +355,11 @@ export async function syncProductToCloud(
 
   const productId = upsertedProduct.id;
 
-  // 2. Registrar punto en price_history
   await supabase.from("price_history").insert({
     product_id: productId,
     price: product.currentPrice,
   });
 
-  // 3. Upsert en wishlist_items del usuario autenticado
   const { data: wishlistRow, error: wishlistError } = await supabase
     .from("wishlist_items")
     .upsert(
@@ -301,6 +369,8 @@ export async function syncProductToCloud(
         collection_name: product.collection || "Setup",
         target_price: product.targetPrice ?? null,
         alert_email: userEmail ?? null,
+        alert_whatsapp: product.alertWhatsapp ?? null,
+        notify_installments: Boolean(product.notifyInstallments),
       },
       { onConflict: "user_id,product_id" }
     )
@@ -308,7 +378,6 @@ export async function syncProductToCloud(
     .single();
 
   if (wishlistError) {
-    // Fallback compatible si faltan columnas nuevas en SQL Editor
     const fallback = await supabase
       .from("wishlist_items")
       .upsert(
@@ -339,7 +408,11 @@ export async function updateCloudTargetPrice(
   userId: string,
   productId: string,
   targetPrice: number | null,
-  userEmail?: string | null
+  userEmail?: string | null,
+  extra?: {
+    notifyInstallments?: boolean;
+    alertWhatsapp?: string | null;
+  }
 ): Promise<void> {
   if (!isUuid(productId)) return;
 
@@ -348,6 +421,12 @@ export async function updateCloudTargetPrice(
     .update({
       target_price: targetPrice,
       alert_email: userEmail ?? null,
+      ...(extra?.notifyInstallments !== undefined
+        ? { notify_installments: extra.notifyInstallments }
+        : {}),
+      ...(extra?.alertWhatsapp !== undefined
+        ? { alert_whatsapp: extra.alertWhatsapp }
+        : {}),
     })
     .eq("user_id", userId)
     .eq("product_id", productId);
@@ -367,20 +446,153 @@ export async function publishSharedListToCloud(
     slug: string;
     title: string;
     userId?: string | null;
+    eventType?: WishlistEventType;
+    eventDate?: string | null;
+    coverTheme?: CoverThemeId;
+    welcomeMessage?: string | null;
+    shippingAddress?: string | null;
+    surpriseMode?: boolean;
     itemsSnapshot: unknown;
   }
 ): Promise<boolean> {
   try {
+    const cleanAddress = params.shippingAddress?.trim() || null;
+
     const { error } = await supabase.from("shared_lists").insert({
       slug: params.slug,
       user_id: params.userId ?? null,
       title: params.title,
+      event_type: params.eventType ?? "personal",
+      event_date: params.eventDate || null,
+      cover_theme: params.coverTheme ?? "aurora",
+      welcome_message: params.welcomeMessage?.trim() || null,
+      has_shipping_address: Boolean(cleanAddress),
+      surprise_mode: Boolean(params.surpriseMode),
       items_snapshot:
         params.itemsSnapshot as Database["public"]["Tables"]["shared_lists"]["Insert"]["items_snapshot"],
     });
-    return !error;
+
+    if (error) {
+      return false;
+    }
+
+    if (cleanAddress && cleanAddress.length >= 3) {
+      await supabase.from("shared_list_addresses").insert({
+        list_slug: params.slug,
+        shipping_address: cleanAddress,
+      });
+    }
+
+    return true;
   } catch {
     return false;
+  }
+}
+
+export async function fetchSharedListClaimsFromCloud(
+  supabase: SupabaseClient<Database>,
+  slug: string
+): Promise<GiftClaimRecord[] | null> {
+  try {
+    const { data, error } = await supabase
+      .from("shared_list_claims")
+      .select(
+        "id, item_id, claim_type, guest_name, guest_message, contribution_amount, currency, is_anonymous, created_at"
+      )
+      .eq("list_slug", slug)
+      .order("created_at", { ascending: true });
+
+    if (error || !data) return null;
+
+    return data.map((row) => ({
+      id: row.id,
+      itemId: row.item_id,
+      claimType: row.claim_type === "group" ? "group" : "full",
+      guestName: row.guest_name,
+      guestMessage: row.guest_message,
+      contributionAmount:
+        row.contribution_amount !== null
+          ? Number(row.contribution_amount)
+          : null,
+      currency: row.currency,
+      isAnonymous: row.is_anonymous,
+      createdAt: row.created_at,
+    }));
+  } catch {
+    return null;
+  }
+}
+
+export async function insertSharedListClaimInCloud(
+  supabase: SupabaseClient<Database>,
+  params: {
+    slug: string;
+    itemId: string;
+    claimType: "full" | "group";
+    guestName: string;
+    guestMessage?: string | null;
+    contributionAmount?: number | null;
+    currency: string;
+    isAnonymous?: boolean;
+  }
+): Promise<GiftClaimRecord | null> {
+  try {
+    const { data, error } = await supabase
+      .from("shared_list_claims")
+      .insert({
+        list_slug: params.slug,
+        item_id: params.itemId,
+        claim_type: params.claimType,
+        guest_name: params.guestName.trim(),
+        guest_message: params.guestMessage?.trim() || null,
+        contribution_amount:
+          params.claimType === "group"
+            ? Number(params.contributionAmount)
+            : null,
+        currency: params.currency,
+        is_anonymous: Boolean(params.isAnonymous),
+      })
+      .select(
+        "id, item_id, claim_type, guest_name, guest_message, contribution_amount, currency, is_anonymous, created_at"
+      )
+      .single();
+
+    if (error || !data) return null;
+
+    return {
+      id: data.id,
+      itemId: data.item_id,
+      claimType: data.claim_type === "group" ? "group" : "full",
+      guestName: data.guest_name,
+      guestMessage: data.guest_message,
+      contributionAmount:
+        data.contribution_amount !== null
+          ? Number(data.contribution_amount)
+          : null,
+      currency: data.currency,
+      isAnonymous: data.is_anonymous,
+      createdAt: data.created_at,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchUnlockedShippingAddressFromCloud(
+  supabase: SupabaseClient<Database>,
+  slug: string
+): Promise<string | null> {
+  try {
+    const { data, error } = await supabase
+      .from("shared_list_addresses")
+      .select("shipping_address")
+      .eq("list_slug", slug)
+      .maybeSingle();
+
+    if (error || !data) return null;
+    return data.shipping_address;
+  } catch {
+    return null;
   }
 }
 
