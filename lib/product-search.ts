@@ -1,5 +1,6 @@
 import { getCleanStoreDomain } from "@/lib/affiliates";
 import { parsePriceValue } from "@/lib/scraper";
+import { searchProductAcrossStores } from "@/lib/store-search";
 import {
   findStoreInDirectory,
   inferProductVertical,
@@ -20,6 +21,7 @@ export interface SearchProductItem {
   url: string;
   badge: typeof CHEAPEST_BADGE_LABEL | null;
   is_cheapest: boolean;
+  is_live_price: boolean;
   delivery_info: string;
   installments_info: string;
   vertical: StoreVertical;
@@ -27,7 +29,7 @@ export interface SearchProductItem {
 
 export interface SearchProductsResponse {
   query: string;
-  source: "serper" | "simulated";
+  source: "serper" | "live_catalog" | "simulated";
   vertical: StoreVertical;
   results: SearchProductItem[];
 }
@@ -235,6 +237,7 @@ async function fetchSerperShoppingProducts(
         store_domain: storeMeta.storeDomain,
         store_name: storeMeta.storeName,
         url: link,
+        is_live_price: true,
         delivery_info:
           rawDelivery && !hasCuotas ? rawDelivery : defaultShipping,
         installments_info:
@@ -648,6 +651,7 @@ export function buildSimulatedSearchResults(
         store_domain: domain,
         store_name: storeName,
         url: storeUrl,
+        is_live_price: false,
         delivery_info: deliveryInfo,
         installments_info: installmentsInfo,
         vertical: dirEntry?.vertical ?? preset.vertical,
@@ -660,7 +664,9 @@ export function buildSimulatedSearchResults(
 /**
  * Busca productos por texto libre en múltiples tiendas:
  * 1) Si `SERPER_API_KEY` está configurada, consulta Google Shopping (`gl: "ar"`, `hl: "es"`).
- * 2) Si no está configurada o falla, devuelve 6 resultados simulados realistas adaptados a `query`.
+ * 2) Si no hay `SERPER_API_KEY` (o falla), consulta catálogos públicos en vivo (VTEX + Frávega).
+ * 3) Si no se obtienen al menos 2 precios verificados en vivo, devuelve 6 resultados de referencia
+ *    marcados honestamente con `is_live_price: false` y `source: "simulated"`.
  * Todos los resultados vienen ordenados de menor a mayor precio con el badge "Más barato encontrado".
  */
 export async function searchProductsMultiStore(
@@ -684,6 +690,43 @@ export async function searchProductsMultiStore(
         results: liveResults,
       };
     }
+  }
+
+  try {
+    const catalogComparison = await searchProductAcrossStores({
+      title: query,
+      currency: "ARS",
+    });
+    const liveOffers = catalogComparison.offers.filter(
+      (offer) => offer.isLiveVerified && offer.price > 0
+    );
+
+    if (liveOffers.length >= 2) {
+      const mappedLive: Omit<SearchProductItem, "badge" | "is_cheapest">[] =
+        liveOffers.map((offer) => ({
+          id: offer.id,
+          title: offer.title,
+          price: offer.price,
+          currency: offer.currency,
+          image_url: offer.imageUrl,
+          store_domain: offer.storeDomain,
+          store_name: offer.storeName,
+          url: offer.url,
+          is_live_price: true,
+          delivery_info: offer.shippingInfo,
+          installments_info: offer.installmentsInfo,
+          vertical: offer.vertical,
+        }));
+
+      return {
+        query,
+        source: "live_catalog",
+        vertical: catalogComparison.vertical || vertical,
+        results: finalizeSortedResults(mappedLive),
+      };
+    }
+  } catch {
+    // Continúa hacia el modo referencia si los catálogos públicos exceden timeout
   }
 
   return {

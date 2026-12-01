@@ -8,7 +8,21 @@ export interface RenderedPageResult {
 const PLAYWRIGHT_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
+export function isServerlessEnvironment(): boolean {
+  return Boolean(
+    process.env.VERCEL ||
+      process.env.AWS_LAMBDA_FUNCTION_NAME ||
+      process.env.LAMBDA_TASK_ROOT
+  );
+}
+
 async function launchHeadlessBrowser(): Promise<Browser> {
+  if (isServerlessEnvironment()) {
+    throw new Error(
+      "Playwright local está deshabilitado en entornos Serverless sin binario empaquetado."
+    );
+  }
+
   const { chromium } = await import("playwright");
 
   const commonArgs = [
@@ -16,7 +30,6 @@ async function launchHeadlessBrowser(): Promise<Browser> {
     "--no-sandbox",
   ];
 
-  // Intentar primero con Chromium integrado de Playwright, luego Edge/Chrome del sistema
   const launchCandidates: Array<{ channel?: "msedge" | "chrome" }> = [
     {},
     { channel: "msedge" },
@@ -29,6 +42,7 @@ async function launchHeadlessBrowser(): Promise<Browser> {
       return await chromium.launch({
         headless: true,
         args: commonArgs,
+        timeout: 4500,
         ...candidate,
       });
     } catch (error) {
@@ -36,16 +50,23 @@ async function launchHeadlessBrowser(): Promise<Browser> {
     }
   }
 
-  throw lastError ?? new Error("No se encontró un navegador compatible para Playwright.");
+  throw (
+    lastError ??
+    new Error("No se encontró un navegador compatible para Playwright.")
+  );
 }
 
 /**
- * Fallback con Playwright para tiendas con renderizado dinámico (SPA / Next.js CSR / VTEX).
- * Bloquea recursos pesados (imágenes/fuentes/video) para acelerar la carga manteniendo el DOM completo.
+ * Fallback local con Playwright con timeouts estrictos (<12s total) para desarrollo
+ * o contenedores dedicados. En Vercel Serverless se omite sin bloquear la función.
  */
 export async function fetchRenderedHtmlWithPlaywright(
   targetUrl: string
 ): Promise<RenderedPageResult> {
+  if (isServerlessEnvironment()) {
+    throw new Error("Entorno Serverless detectado: omitiendo Playwright local.");
+  }
+
   let browser: Browser | null = null;
 
   try {
@@ -62,7 +83,6 @@ export async function fetchRenderedHtmlWithPlaywright(
 
     const page = await context.newPage();
 
-    // Evitar descargar bytes de imágenes, fuentes y medios sin alterar los atributos src del DOM
     await page.route("**/*", (route) => {
       const resourceType = route.request().resourceType();
       if (
@@ -77,10 +97,9 @@ export async function fetchRenderedHtmlWithPlaywright(
 
     await page.goto(targetUrl, {
       waitUntil: "domcontentloaded",
-      timeout: 20000,
+      timeout: 8500,
     });
 
-    // Esperar brevemente hasta que se hidrate el producto (JSON-LD Product o h1 + texto con precio)
     await page
       .waitForFunction(
         () => {
@@ -100,14 +119,11 @@ export async function fetchRenderedHtmlWithPlaywright(
           return h1Text.length > 3 && hasPriceText;
         },
         undefined,
-        { timeout: 8000 }
+        { timeout: 3200 }
       )
       .catch(() => {
-        // Continuar incluso si el sitio demora o usa otra estructura
+        // Continuar incluso si el sitio usa otra estructura
       });
-
-    // Pequeño margen para que terminen renders secundarios de precio/imagen
-    await page.waitForTimeout(400);
 
     const html = await page.content();
     const finalUrl = page.url() || targetUrl;
@@ -120,4 +136,3 @@ export async function fetchRenderedHtmlWithPlaywright(
     }
   }
 }
-

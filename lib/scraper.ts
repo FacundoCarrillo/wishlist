@@ -1,5 +1,9 @@
 import * as cheerio from "cheerio";
-import { fetchRenderedHtmlWithPlaywright } from "@/lib/playwright-scraper";
+import {
+  fetchRenderedHtmlWithPlaywright,
+  isServerlessEnvironment,
+} from "@/lib/playwright-scraper";
+import { findStoreInDirectory } from "@/lib/stores-directory";
 
 export interface ScrapedProduct {
   title: string;
@@ -8,6 +12,7 @@ export interface ScrapedProduct {
   image_url: string | null;
   store_domain: string;
   url: string;
+  installments_text?: string | null;
 }
 
 export class ScrapeError extends Error {
@@ -785,25 +790,369 @@ function looksBlockedByAntiBot(html: string): boolean {
   );
 }
 
-export async function scrapeProductFromUrl(rawUrl: string): Promise<ScrapedProduct> {
+function detectZeroInterestInstallmentsInHtml(html: string): string | null {
+  if (!html) return null;
+  const match =
+    /\b(\d{1,2}\s*cuotas?\s*sin\s*inter[eé]s|\d{1,2}\s*cuotas?\s*fijas?\s*sin\s*inter[eé]s)/i.exec(
+      html
+    );
+  return match ? match[1]!.replace(/\s+/g, " ").trim() : null;
+}
+
+function isLikelySearchListingUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname.toLowerCase();
+    const search = parsed.search.toLowerCase();
+
+    if (host.startsWith("listado.mercadolibre.")) return true;
+    if (
+      path === "/s" ||
+      path.startsWith("/l/") ||
+      path.includes("/buscar") ||
+      path.includes("/search") ||
+      path.includes("/catalogsearch/") ||
+      search.includes("keyword=") ||
+      search.includes("?_q=") ||
+      search.includes("&_q=")
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+interface MeliItemApiResponse {
+  id?: string;
+  title?: string;
+  price?: number;
+  currency_id?: string;
+  permalink?: string;
+  thumbnail?: string;
+  pictures?: Array<{ secure_url?: string; url?: string }>;
+  tags?: string[];
+}
+
+interface MeliCatalogProductApiResponse {
+  id?: string;
+  name?: string;
+  pictures?: Array<{ url?: string }>;
+  buy_box_winner?: {
+    price?: number;
+    currency_id?: string;
+    permalink?: string;
+  };
+}
+
+function extractMercadoLibreIds(rawUrl: string): {
+  itemId: string | null;
+  catalogProductId: string | null;
+} {
+  const catalogMatch = /\/p\/(ML[A-Z]\d{5,14})\b/i.exec(rawUrl);
+  const catalogProductId = catalogMatch ? catalogMatch[1]!.toUpperCase() : null;
+
+  const widMatch = /[?&#](?:wid|item_id)=(ML[A-Z]-?\d{6,14})\b/i.exec(rawUrl);
+  if (widMatch) {
+    return {
+      itemId: widMatch[1]!.replace(/-/g, "").toUpperCase(),
+      catalogProductId,
+    };
+  }
+
+  const pathItemMatch = /\b(ML[A-Z])-?(\d{6,14})\b/i.exec(rawUrl);
+  const candidateId = pathItemMatch
+    ? `${pathItemMatch[1]!.toUpperCase()}${pathItemMatch[2]!}`
+    : null;
+
+  if (candidateId && candidateId !== catalogProductId) {
+    return { itemId: candidateId, catalogProductId };
+  }
+
+  return { itemId: null, catalogProductId };
+}
+
+async function tryFetchMercadoLibrePublicApi(
+  targetUrl: string,
+  storeDomain: string
+): Promise<ScrapedProduct | null> {
+  if (
+    !storeDomain.startsWith("mercadolibre.") &&
+    !storeDomain.startsWith("mercadolivre.") &&
+    storeDomain !== "meli.la"
+  ) {
+    return null;
+  }
+
+  const { itemId, catalogProductId } = extractMercadoLibreIds(targetUrl);
+  if (!itemId && !catalogProductId) {
+    return null;
+  }
+
+  const apiHeaders = {
+    Accept: "application/json",
+    "User-Agent": BROWSER_HEADERS["User-Agent"]!,
+  };
+
+  if (itemId) {
+    try {
+      const res = await fetch(
+        `https://api.mercadolibre.com/items/${encodeURIComponent(itemId)}`,
+        {
+          headers: apiHeaders,
+          signal: AbortSignal.timeout(4500),
+        }
+      );
+
+      if (res.ok) {
+        const data = (await res.json()) as MeliItemApiResponse;
+        if (data.title && typeof data.price === "number" && data.price > 0) {
+          const pic =
+            data.pictures?.[0]?.secure_url ||
+            data.pictures?.[0]?.url ||
+            data.thumbnail?.replace(/^http:/, "https:") ||
+            null;
+          const hasSamePriceInstallments = data.tags?.some((t) =>
+            /ahora|same_price_installments/i.test(t)
+          );
+
+          return {
+            title: data.title.trim(),
+            price: data.price,
+            currency:
+              normalizeCurrency(data.currency_id, storeDomain) ??
+              inferDefaultCurrency(storeDomain),
+            image_url: pic,
+            store_domain:
+              storeDomain === "meli.la" ? "mercadolibre.com.ar" : storeDomain,
+            url: data.permalink || targetUrl,
+            installments_text: hasSamePriceInstallments
+              ? "Cuotas mismo precio contado"
+              : null,
+          };
+        }
+      }
+    } catch {
+      // Continuar al endpoint de catálogo o scraping tradicional
+    }
+  }
+
+  if (catalogProductId) {
+    try {
+      const res = await fetch(
+        `https://api.mercadolibre.com/products/${encodeURIComponent(catalogProductId)}`,
+        {
+          headers: apiHeaders,
+          signal: AbortSignal.timeout(4500),
+        }
+      );
+
+      if (res.ok) {
+        const data = (await res.json()) as MeliCatalogProductApiResponse;
+        const winnerPrice = data.buy_box_winner?.price;
+        if (
+          data.name &&
+          typeof winnerPrice === "number" &&
+          winnerPrice > 0
+        ) {
+          return {
+            title: data.name.trim(),
+            price: winnerPrice,
+            currency:
+              normalizeCurrency(
+                data.buy_box_winner?.currency_id,
+                storeDomain
+              ) ?? inferDefaultCurrency(storeDomain),
+            image_url: data.pictures?.[0]?.url ?? null,
+            store_domain:
+              storeDomain === "meli.la" ? "mercadolibre.com.ar" : storeDomain,
+            url: data.buy_box_winner?.permalink || targetUrl,
+            installments_text: null,
+          };
+        }
+      }
+    } catch {
+      // Continuar a fetch HTML
+    }
+  }
+
+  return null;
+}
+
+interface VtexSearchProductResponse {
+  productName?: string;
+  linkText?: string;
+  items?: Array<{
+    images?: Array<{ imageUrl?: string }>;
+    sellers?: Array<{
+      commertialOffer?: {
+        Price?: number;
+        AvailableQuantity?: number;
+        Installments?: Array<{
+          NumberOfInstallments?: number;
+          InterestRate?: number;
+        }>;
+      };
+    }>;
+  }>;
+}
+
+async function tryFetchVtexPublicCatalogApi(
+  targetUrl: string,
+  storeDomain: string
+): Promise<ScrapedProduct | null> {
+  const dirEntry = findStoreInDirectory(storeDomain);
+  if (!dirEntry || dirEntry.platform !== "vtex" || !dirEntry.vtexBaseUrl) {
+    return null;
+  }
+
+  if (isLikelySearchListingUrl(targetUrl)) {
+    return null;
+  }
+
+  let slug = "";
+  try {
+    const pathname = new URL(targetUrl).pathname;
+    const cleanSegments = pathname
+      .replace(/\/p\/?$/i, "")
+      .split("/")
+      .filter(Boolean);
+    slug = cleanSegments[cleanSegments.length - 1] ?? "";
+  } catch {
+    slug = "";
+  }
+
+  if (!slug || slug.length < 3) {
+    return null;
+  }
+
+  const base = dirEntry.vtexBaseUrl.replace(/\/$/, "");
+  const endpoints = [
+    `${base}/api/catalog_system/pub/products/search/${encodeURIComponent(slug)}/p`,
+    `${base}/api/catalog_system/pub/products/search/?ft=${encodeURIComponent(slug.replace(/-/g, " ").slice(0, 55))}&_from=0&_to=2`,
+  ];
+
+  for (const endpoint of endpoints) {
+    try {
+      const res = await fetch(endpoint, {
+        headers: {
+          Accept: "application/json",
+          "User-Agent": BROWSER_HEADERS["User-Agent"]!,
+        },
+        signal: AbortSignal.timeout(5000),
+      });
+
+      if (!res.ok && res.status !== 206) continue;
+      const raw = (await res.json()) as unknown;
+      if (!Array.isArray(raw) || raw.length === 0) continue;
+
+      const candidate = raw[0] as VtexSearchProductResponse;
+      const title = candidate.productName?.trim();
+      if (!title) continue;
+
+      let price: number | null = null;
+      let imageUrl: string | null = null;
+      let maxZeroInterest = 0;
+
+      for (const sku of candidate.items ?? []) {
+        if (!imageUrl && sku.images?.[0]?.imageUrl) {
+          imageUrl = sku.images[0].imageUrl;
+        }
+        for (const seller of sku.sellers ?? []) {
+          const offer = seller.commertialOffer;
+          if (
+            offer &&
+            typeof offer.Price === "number" &&
+            offer.Price > 0 &&
+            (offer.AvailableQuantity ?? 1) > 0
+          ) {
+            price = offer.Price;
+            for (const inst of offer.Installments ?? []) {
+              if (
+                (inst.InterestRate ?? 1) === 0 &&
+                (inst.NumberOfInstallments ?? 0) > maxZeroInterest
+              ) {
+                maxZeroInterest = inst.NumberOfInstallments ?? 0;
+              }
+            }
+            break;
+          }
+        }
+        if (price !== null) break;
+      }
+
+      if (price !== null) {
+        return {
+          title,
+          price,
+          currency: inferDefaultCurrency(dirEntry.domain),
+          image_url: imageUrl,
+          store_domain: dirEntry.domain,
+          url: candidate.linkText ? `${base}/${candidate.linkText}/p` : targetUrl,
+          installments_text:
+            maxZeroInterest > 1
+              ? `${maxZeroInterest} cuotas sin interés`
+              : null,
+        };
+      }
+    } catch {
+      // Continuar al siguiente intento
+    }
+  }
+
+  return null;
+}
+
+export async function scrapeProductFromUrl(
+  rawUrl: string
+): Promise<ScrapedProduct> {
   const targetUrl = validateAndNormalizeTargetUrl(rawUrl);
 
   let finalUrl = targetUrl.toString();
   let storeDomain = extractStoreDomain(targetUrl.hostname);
+
+  // Paso 0 (API-first ultra rápido, ideal para Vercel Serverless): Mercado Libre API o Catálogo VTEX
+  const meliDirect = await tryFetchMercadoLibrePublicApi(finalUrl, storeDomain);
+  if (meliDirect) {
+    return meliDirect;
+  }
+
+  const vtexDirect = await tryFetchVtexPublicCatalogApi(finalUrl, storeDomain);
+  if (vtexDirect) {
+    return vtexDirect;
+  }
+
   let initialHtml = "";
   let initialBlockedStatus: number | null = null;
 
-  // Paso 1: Intento rápido con fetch + Cheerio
+  // Paso 1: Fetch rápido + Cheerio (JSON-LD / OpenGraph / Microdata / DOM) con timeout acotado (8s)
   try {
     const response = await fetch(targetUrl.toString(), {
       method: "GET",
       headers: BROWSER_HEADERS,
       redirect: "follow",
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(8000),
     });
 
     finalUrl = response.url || targetUrl.toString();
     storeDomain = extractStoreDomain(new URL(finalUrl).hostname);
+
+    // Si era un link corto (ej. meli.la o /sec/) que redirigió a un ítem de ML o VTEX, probar API con la URL final
+    if (finalUrl !== targetUrl.toString()) {
+      const redirectedMeli = await tryFetchMercadoLibrePublicApi(
+        finalUrl,
+        storeDomain
+      );
+      if (redirectedMeli) return redirectedMeli;
+
+      const redirectedVtex = await tryFetchVtexPublicCatalogApi(
+        finalUrl,
+        storeDomain
+      );
+      if (redirectedVtex) return redirectedVtex;
+    }
 
     if (response.status === 404) {
       throw new ScrapeError(
@@ -812,11 +1161,19 @@ export async function scrapeProductFromUrl(rawUrl: string): Promise<ScrapedProdu
       );
     }
 
-    if (response.status === 403 || response.status === 429 || response.status === 503) {
+    if (
+      response.status === 403 ||
+      response.status === 429 ||
+      response.status === 503
+    ) {
       initialBlockedStatus = response.status;
     } else if (response.ok) {
       initialHtml = await response.text();
-      const fastResult = extractProductFromHtml(initialHtml, finalUrl, storeDomain);
+      const fastResult = extractProductFromHtml(
+        initialHtml,
+        finalUrl,
+        storeDomain
+      );
 
       if (fastResult.title && fastResult.price !== null) {
         return {
@@ -826,6 +1183,7 @@ export async function scrapeProductFromUrl(rawUrl: string): Promise<ScrapedProdu
           image_url: fastResult.imageUrl,
           store_domain: storeDomain,
           url: finalUrl,
+          installments_text: detectZeroInterestInstallmentsInHtml(initialHtml),
         };
       }
     }
@@ -833,35 +1191,46 @@ export async function scrapeProductFromUrl(rawUrl: string): Promise<ScrapedProdu
     if (error instanceof ScrapeError) {
       throw error;
     }
-    // Si falla el fetch directo, intentamos igualmente el fallback con Playwright
   }
 
-  // Paso 2: Fallback a Playwright para páginas con renderizado dinámico (SPA/CSR) o bloqueos básicos
-  let renderedHtml = "";
-  try {
-    const rendered = await fetchRenderedHtmlWithPlaywright(finalUrl);
-    renderedHtml = rendered.html;
-    finalUrl = rendered.finalUrl || finalUrl;
-    storeDomain = extractStoreDomain(new URL(finalUrl).hostname);
-
-    const renderedResult = extractProductFromHtml(
-      renderedHtml,
-      finalUrl,
-      storeDomain
+  // Si el enlace pegado es una página de listado de búsqueda y no una ficha de producto individual
+  if (isLikelySearchListingUrl(finalUrl)) {
+    throw new ScrapeError(
+      `Ese enlace corresponde a un listado de búsqueda en ${storeDomain} y no a un producto individual. Abrí el producto específico o escribí su nombre en la barra.`,
+      422
     );
+  }
 
-    if (renderedResult.title && renderedResult.price !== null) {
-      return {
-        title: renderedResult.title,
-        price: renderedResult.price,
-        currency: renderedResult.currency ?? inferDefaultCurrency(storeDomain),
-        image_url: renderedResult.imageUrl,
-        store_domain: storeDomain,
-        url: finalUrl,
-      };
+  // Paso 2: Fallback a Playwright solo en entorno local/contenedor con navegador disponible
+  let renderedHtml = "";
+  if (!isServerlessEnvironment()) {
+    try {
+      const rendered = await fetchRenderedHtmlWithPlaywright(finalUrl);
+      renderedHtml = rendered.html;
+      finalUrl = rendered.finalUrl || finalUrl;
+      storeDomain = extractStoreDomain(new URL(finalUrl).hostname);
+
+      const renderedResult = extractProductFromHtml(
+        renderedHtml,
+        finalUrl,
+        storeDomain
+      );
+
+      if (renderedResult.title && renderedResult.price !== null) {
+        return {
+          title: renderedResult.title,
+          price: renderedResult.price,
+          currency:
+            renderedResult.currency ?? inferDefaultCurrency(storeDomain),
+          image_url: renderedResult.imageUrl,
+          store_domain: storeDomain,
+          url: finalUrl,
+          installments_text: detectZeroInterestInstallmentsInHtml(renderedHtml),
+        };
+      }
+    } catch {
+      // Continuar al diagnóstico final
     }
-  } catch {
-    // Si Playwright falla o no está disponible, devolvemos un mensaje claro según el diagnóstico previo
   }
 
   if (
@@ -870,7 +1239,7 @@ export async function scrapeProductFromUrl(rawUrl: string): Promise<ScrapedProdu
     (initialHtml && looksBlockedByAntiBot(initialHtml))
   ) {
     throw new ScrapeError(
-      `La tienda (${storeDomain}) bloqueó la consulta automática con protección anti-bots. Probá con otro enlace o tienda.`,
+      `La tienda (${storeDomain}) bloqueó la consulta directa con protección anti-bots. Probá buscando el producto por su nombre en la barra para compararlo en múltiples tiendas.`,
       502
     );
   }

@@ -114,6 +114,93 @@ function isAwinStore(storeDomain: string): boolean {
   return getAwinMerchantId(storeDomain) !== null;
 }
 
+function isPrivateOrLocalRedirectHost(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase();
+  if (
+    !lower ||
+    !lower.includes(".") ||
+    lower === "localhost" ||
+    lower === "0.0.0.0" ||
+    lower === "::1" ||
+    lower === "[::1]" ||
+    lower.endsWith(".local")
+  ) {
+    return true;
+  }
+
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(lower);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    if (
+      a === 10 ||
+      a === 127 ||
+      a === 0 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Verifica si una URL externa pasada por query param pertenece a un comercio
+ * verificado en nuestra allowlist, previniendo ataques de Open Redirect / Phishing.
+ */
+export function isTrustedStoreRedirectUrl(rawTargetUrl: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawTargetUrl);
+  } catch {
+    return false;
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return false;
+  }
+
+  if (parsed.username || parsed.password) {
+    return false;
+  }
+
+  if (isPrivateOrLocalRedirectHost(parsed.hostname)) {
+    return false;
+  }
+
+  const lowerHost = parsed.hostname.toLowerCase();
+  const storeDomain = getCleanStoreDomain(lowerHost);
+
+  if (findStoreInDirectory(storeDomain) !== null) {
+    return true;
+  }
+
+  if (
+    storeDomain.startsWith("mercadolibre.") ||
+    storeDomain.startsWith("mercadolivre.") ||
+    storeDomain === "meli.la" ||
+    storeDomain.startsWith("amazon.") ||
+    lowerHost.endsWith(".mitiendanube.com") ||
+    lowerHost.endsWith(".myshopify.com") ||
+    storeDomain === "tiendamia.com"
+  ) {
+    return true;
+  }
+
+  // Permitir únicamente enlaces de fichas de Google Shopping (nunca google.com/url)
+  if (
+    (storeDomain === "google.com" || storeDomain === "google.com.ar") &&
+    parsed.pathname.startsWith("/shopping")
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 /**
  * Valida la URL destino, detecta el dominio de la tienda e inyecta los parámetros
  * o envoltorios de afiliado configurados en variables de entorno:
@@ -137,6 +224,14 @@ export function applyAffiliateParams(rawTargetUrl: string): {
 
   if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
     throw new Error("Solo se permiten redirecciones HTTP o HTTPS.");
+  }
+
+  if (
+    parsedUrl.username ||
+    parsedUrl.password ||
+    isPrivateOrLocalRedirectHost(parsedUrl.hostname)
+  ) {
+    throw new Error("Host de redirección no permitido.");
   }
 
   const storeDomain = getCleanStoreDomain(parsedUrl.hostname);

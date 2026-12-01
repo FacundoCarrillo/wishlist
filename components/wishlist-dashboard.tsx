@@ -123,6 +123,7 @@ import {
   getPriceVerdict,
   getStoreFaviconUrl,
   getTargetPriceProgress,
+  extractEmbeddedUrl,
   isLikelyUrlInput,
   isOpportunityProduct,
   parseProductUrl,
@@ -484,7 +485,7 @@ export function WishlistDashboard({ initialProducts }: WishlistDashboardProps) {
           installmentsInfo: o.installments_info,
           delivery: `${o.delivery_info} · ${o.installments_info}`,
           matchKind: "similar_product",
-          isLiveVerified: instantSearchData?.source === "serper",
+          isLiveVerified: o.is_live_price,
         }));
 
       const bestImage =
@@ -812,10 +813,12 @@ export function WishlistDashboard({ initialProducts }: WishlistDashboardProps) {
         });
         return;
       }
-      const clean = text.trim();
+      const rawClean = text.trim();
+      const extractedUrl = extractEmbeddedUrl(rawClean);
+      const clean = extractedUrl ?? rawClean;
       setUrlInput(clean);
       const isUrl = isLikelyUrlInput(clean);
-      toast.success(isUrl ? "Enlace pegado" : "Búsqueda pegada", {
+      toast.success(isUrl ? "Enlace detectado y pegado" : "Búsqueda pegada", {
         description: isUrl
           ? "Presioná «Seguir precio» para analizar el producto."
           : "Presioná «Comparar tiendas» para rastrear precios.",

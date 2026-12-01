@@ -1,7 +1,17 @@
 import { NextResponse } from "next/server";
 import { searchProductsMultiStore } from "@/lib/product-search";
+import { buildRateLimitResponse, checkRateLimit } from "@/lib/rate-limit";
 
 export async function POST(request: Request) {
+  const rateLimit = checkRateLimit(request, {
+    namespace: "api-search-products",
+    limit: 25,
+    windowMs: 60_000,
+  });
+  if (!rateLimit.allowed) {
+    return buildRateLimitResponse(rateLimit.retryAfterSeconds);
+  }
+
   let body: unknown;
 
   try {

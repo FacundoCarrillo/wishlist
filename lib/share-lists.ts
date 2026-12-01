@@ -24,8 +24,7 @@ export interface SharedWishlistPayload {
   ct?: CoverThemeId; // coverTheme
   cb?: string; // customBannerUrl
   wm?: string; // welcomeMessage
-  ha?: boolean; // hasShippingAddress
-  sa?: string; // fallback shippingAddress (only used if cloud DB unavailable)
+  ha?: boolean; // hasShippingAddress (nunca viaja en texto plano en URL)
   sm?: boolean; // surpriseMode
   items: SharedWishlistItem[];
 }

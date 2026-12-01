@@ -1,7 +1,17 @@
 import { NextResponse } from "next/server";
+import { buildRateLimitResponse, checkRateLimit } from "@/lib/rate-limit";
 import { ScrapeError, scrapeProductFromUrl } from "@/lib/scraper";
 
 export async function POST(request: Request) {
+  const rateLimit = checkRateLimit(request, {
+    namespace: "api-scrape",
+    limit: 15,
+    windowMs: 60_000,
+  });
+  if (!rateLimit.allowed) {
+    return buildRateLimitResponse(rateLimit.retryAfterSeconds);
+  }
+
   let body: unknown;
 
   try {

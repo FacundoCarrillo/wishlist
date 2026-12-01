@@ -19,6 +19,8 @@ export interface Database {
           current_price: number;
           currency: string;
           last_checked_at: string;
+          consecutive_failures: number;
+          last_error: string | null;
           created_at: string;
         };
         Insert: {
@@ -30,6 +32,8 @@ export interface Database {
           current_price: number;
           currency?: string;
           last_checked_at?: string;
+          consecutive_failures?: number;
+          last_error?: string | null;
           created_at?: string;
         };
         Update: {
@@ -41,6 +45,8 @@ export interface Database {
           current_price?: number;
           currency?: string;
           last_checked_at?: string;
+          consecutive_failures?: number;
+          last_error?: string | null;
           created_at?: string;
         };
         Relationships: [];
@@ -276,7 +282,35 @@ export interface Database {
       [_ in never]: never;
     };
     Functions: {
-      [_ in never]: never;
+      upsert_user_wishlist_product: {
+        Args: {
+          p_url: string;
+          p_title: string;
+          p_image_url?: string | null;
+          p_store_domain: string;
+          p_price: number;
+          p_currency?: string;
+          p_collection_name?: string;
+          p_target_price?: number | null;
+          p_alert_email?: string | null;
+          p_alert_whatsapp?: string | null;
+          p_notify_installments?: boolean;
+        };
+        Returns: Json;
+      };
+      claim_shared_list_gift: {
+        Args: {
+          p_slug: string;
+          p_item_id: string;
+          p_claim_type: string;
+          p_guest_name: string;
+          p_guest_message?: string | null;
+          p_contribution_amount?: number | null;
+          p_currency?: string;
+          p_is_anonymous?: boolean;
+        };
+        Returns: Json;
+      };
     };
     Enums: {
       [_ in never]: never;

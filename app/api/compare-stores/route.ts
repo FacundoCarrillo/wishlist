@@ -1,7 +1,17 @@
 import { NextResponse } from "next/server";
+import { buildRateLimitResponse, checkRateLimit } from "@/lib/rate-limit";
 import { searchProductAcrossStores } from "@/lib/store-search";
 
 export async function POST(request: Request) {
+  const rateLimit = checkRateLimit(request, {
+    namespace: "api-compare-stores",
+    limit: 20,
+    windowMs: 60_000,
+  });
+  if (!rateLimit.allowed) {
+    return buildRateLimitResponse(rateLimit.retryAfterSeconds);
+  }
+
   let body: unknown;
 
   try {
@@ -44,12 +54,19 @@ export async function POST(request: Request) {
     );
   }
 
-  const result = await searchProductAcrossStores({
-    title,
-    currentUrl: currentUrl || undefined,
-    currency,
-    currentPrice,
-  });
+  try {
+    const result = await searchProductAcrossStores({
+      title,
+      currentUrl: currentUrl || undefined,
+      currency,
+      currentPrice,
+    });
 
-  return NextResponse.json(result, { status: 200 });
+    return NextResponse.json(result, { status: 200 });
+  } catch {
+    return NextResponse.json(
+      { error: "No pudimos comparar tiendas en este momento." },
+      { status: 500 }
+    );
+  }
 }

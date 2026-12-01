@@ -84,16 +84,25 @@ export function InstantSearchResults({
           <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-md border border-[#16A34A]/40 bg-[#16A34A]/10 px-2 py-0.5 font-mono text-[10px] font-semibold tracking-wider text-[#16A34A] uppercase">
-                  <Search className="size-3" />
-                  RESULTADOS VERIFICADOS
-                </span>
+                {data?.source === "simulated" ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-md border border-[#FF4F00]/40 bg-[#FF4F00]/10 px-2 py-0.5 font-mono text-[10px] font-semibold tracking-wider text-[#FF4F00] uppercase">
+                    <Search className="size-3" />
+                    MODO REFERENCIA · PRECIOS ESTIMADOS
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 rounded-md border border-[#16A34A]/40 bg-[#16A34A]/10 px-2 py-0.5 font-mono text-[10px] font-semibold tracking-wider text-[#16A34A] uppercase">
+                    <Search className="size-3" />
+                    RESULTADOS VERIFICADOS EN VIVO
+                  </span>
+                )}
 
                 {!isLoading && data ? (
                   <span className="inline-flex items-center rounded-md border border-border bg-background px-2 py-0.5 font-mono text-[10px] font-medium tracking-wider text-muted-foreground uppercase tabular-nums">
                     {data.source === "serper"
                       ? `GOOGLE SHOPPING · ${results.length} TIENDAS`
-                      : `COMPARATIVA · ${results.length} TIENDAS`}
+                      : data.source === "live_catalog"
+                        ? `CATÁLOGOS EN VIVO · ${results.length} TIENDAS`
+                        : `ACCESOS DIRECTOS · ${results.length} TIENDAS`}
                   </span>
                 ) : null}
 
@@ -316,6 +325,11 @@ function InstantResultCard({
                   isCheapest ? "text-[#16A34A]" : "text-foreground"
                 )}
               />
+              {!item.is_live_price ? (
+                <span className="rounded-sm border border-border bg-secondary px-1.5 py-0.5 font-mono text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
+                  ESTIMADO
+                </span>
+              ) : null}
               {priceDiff > 0 ? (
                 <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
                   +{formatPrice(priceDiff, item.currency)}

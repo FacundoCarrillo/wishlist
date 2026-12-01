@@ -494,19 +494,36 @@ const RECOGNIZED_BARE_TLDS = new Set([
   "gov",
 ]);
 
+/**
+ * Extrae una URL http(s) limpia si el usuario pegó un texto compartido desde
+ * apps móviles (ej. "¡Mirá este producto en Mercado Libre! https://articulo.mercadolibre.com.ar/...").
+ */
+export function extractEmbeddedUrl(rawText: string): string | null {
+  const match = /https?:\/\/[^\s<>"']+/i.exec(rawText);
+  if (!match) return null;
+  return match[0].replace(/[),.;!?]+$/, "").trim();
+}
+
 export function parseProductUrl(rawUrl: string): {
   valid: boolean;
   storeName: string;
   normalizedUrl: string;
 } {
   const trimmed = rawUrl.trim();
-  if (!trimmed || /\s/.test(trimmed)) {
+  if (!trimmed) {
     return { valid: false, storeName: "", normalizedUrl: "" };
   }
 
-  const hasExplicitProtocol = /^https?:\/\//i.test(trimmed);
-  const startsWithWww = /^www\./i.test(trimmed);
-  const withProtocol = hasExplicitProtocol ? trimmed : `https://${trimmed}`;
+  const embedded = extractEmbeddedUrl(trimmed);
+  const candidate = embedded ?? trimmed;
+
+  if (/\s/.test(candidate)) {
+    return { valid: false, storeName: "", normalizedUrl: "" };
+  }
+
+  const hasExplicitProtocol = /^https?:\/\//i.test(candidate);
+  const startsWithWww = /^www\./i.test(candidate);
+  const withProtocol = hasExplicitProtocol ? candidate : `https://${candidate}`;
 
   try {
     const parsed = new URL(withProtocol);
@@ -547,6 +564,7 @@ export function isLikelyUrlInput(rawInput: string): boolean {
   const trimmed = rawInput.trim();
   if (!trimmed) return false;
   if (/^https?:\/\//i.test(trimmed)) return true;
+  if (extractEmbeddedUrl(trimmed) !== null) return true;
   return parseProductUrl(trimmed).valid;
 }
 

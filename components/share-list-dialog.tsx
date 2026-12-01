@@ -119,7 +119,7 @@ export function ShareListDialog({
       }
 
       if (!savedInCloud && cleanAddress) {
-        payload.sa = cleanAddress;
+        payload.ha = false;
       }
 
       const origin = window.location.origin;

@@ -1,6 +1,10 @@
-import { NextResponse, type NextRequest } from "next/server";
-import { applyAffiliateParams } from "@/lib/affiliates";
-import { createClient } from "@/lib/supabase/server";
+import { after, NextResponse, type NextRequest } from "next/server";
+import {
+  applyAffiliateParams,
+  getCleanStoreDomain,
+  isTrustedStoreRedirectUrl,
+} from "@/lib/affiliates";
+import { createAdminOrAnonClient } from "@/lib/supabase/admin";
 import { MOCK_WISHLIST_PRODUCTS } from "@/lib/wishlist";
 
 interface GoRouteContext {
@@ -16,12 +20,13 @@ export async function GET(request: NextRequest, { params }: GoRouteContext) {
   const isExternalOffer = request.nextUrl.searchParams.get("offer") === "1";
   const queryUrl = request.nextUrl.searchParams.get("url")?.trim() ?? "";
 
-  let rawTargetUrl = isExternalOffer ? queryUrl : "";
+  let rawTargetUrl = "";
+  let resolvedFromTrustedRecord = false;
 
   // 1. Si no es una oferta externa y el ID es un UUID real, buscar primero en Supabase
-  if (!rawTargetUrl && isUuid) {
+  if (!isExternalOffer && isUuid) {
     try {
-      const supabase = await createClient();
+      const supabase = createAdminOrAnonClient();
       const { data } = await supabase
         .from("products")
         .select("url")
@@ -30,25 +35,65 @@ export async function GET(request: NextRequest, { params }: GoRouteContext) {
 
       if (data?.url) {
         rawTargetUrl = data.url;
+        resolvedFromTrustedRecord = true;
       }
     } catch {
-      // Si Supabase no tiene la tabla creada aún, usar los fallbacks locales
+      // Continuar a los fallbacks seguros
     }
   }
 
-  // 2. Buscar en datos mock si no se resolvió desde Supabase
-  if (!rawTargetUrl) {
+  // 2. Buscar en datos de muestra locales si coincide por ID
+  if (!rawTargetUrl && !isExternalOffer) {
     const matchedProduct = MOCK_WISHLIST_PRODUCTS.find(
       (product) => product.id === id
     );
     if (matchedProduct) {
       rawTargetUrl = matchedProduct.productUrl;
+      resolvedFromTrustedRecord = true;
     }
   }
 
-  // 3. Fallback a URL codificada por query param (?url=...)
-  if (!rawTargetUrl) {
-    rawTargetUrl = queryUrl;
+  // 3. Si viene por query param (?url=...), validar estrictamente contra allowlist o catálogo conocido
+  if (!rawTargetUrl && queryUrl) {
+    if (isTrustedStoreRedirectUrl(queryUrl)) {
+      rawTargetUrl = queryUrl;
+    } else {
+      // Permitir únicamente si el dominio exacto ya pertenece a un producto registrado en nuestra base
+      try {
+        const candidateUrl = new URL(queryUrl);
+        if (
+          (candidateUrl.protocol === "http:" ||
+            candidateUrl.protocol === "https:") &&
+          !candidateUrl.username &&
+          !candidateUrl.password
+        ) {
+          const candidateDomain = getCleanStoreDomain(candidateUrl.hostname);
+          const supabase = createAdminOrAnonClient();
+          const { data: existingStore } = await supabase
+            .from("products")
+            .select("id")
+            .eq("store_domain", candidateDomain)
+            .limit(1)
+            .maybeSingle();
+
+          if (existingStore?.id) {
+            rawTargetUrl = queryUrl;
+          }
+        }
+      } catch {
+        rawTargetUrl = "";
+      }
+
+      if (!rawTargetUrl) {
+        return NextResponse.json(
+          {
+            error:
+              "El dominio de destino no está autorizado por seguridad (protección contra Open Redirect).",
+          },
+          { status: 403 }
+        );
+      }
+    }
   }
 
   if (!rawTargetUrl) {
@@ -64,19 +109,19 @@ export async function GET(request: NextRequest, { params }: GoRouteContext) {
   try {
     const { finalUrl, storeDomain } = applyAffiliateParams(rawTargetUrl);
 
-    // Registrar clic saliente en Supabase sin bloquear ni demorar la redirección
-    void (async () => {
+    // Registrar clic saliente usando after() de Next.js 16 (extiende waitUntil en Serverless sin sumar latencia)
+    after(async () => {
       try {
-        const supabase = await createClient();
+        const supabase = createAdminOrAnonClient();
         await supabase.from("outbound_clicks").insert({
-          product_id: isUuid ? id : null,
+          product_id: isUuid && resolvedFromTrustedRecord ? id : null,
           store_domain: storeDomain,
           destination_url: finalUrl,
         });
       } catch {
-        // Ignorar silenciosamente si la tabla outbound_clicks aún no fue ejecutada
+        // No interrumpir si la analítica falla
       }
-    })();
+    });
 
     const response = NextResponse.redirect(finalUrl, 302);
     response.headers.set("Cache-Control", "no-store");

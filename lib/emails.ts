@@ -13,6 +13,8 @@ export interface PriceDropEmailInput {
   newPrice: number;
   targetPrice: number | null;
   currency: string;
+  installmentsText?: string | null;
+  triggeredByInstallments?: boolean;
 }
 
 export interface SendAlertResult {
@@ -48,19 +50,33 @@ export async function sendPriceDropAlertEmail(
   const formattedPrev = formatPrice(input.previousPrice, input.currency);
   const reachedTarget =
     input.targetPrice !== null && input.newPrice <= input.targetPrice;
+  const installmentsOnly = Boolean(
+    input.triggeredByInstallments && !reachedTarget && input.newPrice >= input.previousPrice
+  );
 
   const subject = reachedTarget
     ? `🎯 ¡Meta alcanzada! ${input.productTitle} bajó a ${formattedNew}`
-    : `📉 Bajó de precio: ${input.productTitle} ahora a ${formattedNew}`;
+    : installmentsOnly
+      ? `💳 ¡Cuotas sin interés! ${input.productTitle} en ${input.storeDomain}`
+      : `📉 Bajó de precio: ${input.productTitle} ahora a ${formattedNew}`;
+
+  const badgeLabel = reachedTarget
+    ? "META DE PRECIO ALCANZADA"
+    : installmentsOnly
+      ? "CUOTAS SIN INTERÉS DETECTADAS"
+      : "BAJADA DE PRECIO VERIFICADA";
 
   const safeTitle = escapeHtml(input.productTitle);
   const safeStore = escapeHtml(input.storeDomain);
+  const safeInstallments = input.installmentsText
+    ? escapeHtml(input.installmentsText)
+    : null;
 
   const html = `
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; padding: 28px 20px; color: #111827; background-color: #ffffff;">
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; padding: 28px 20px; color: #09090b; background-color: #ffffff;">
       <div style="margin-bottom: 20px;">
-        <span style="display: inline-block; padding: 4px 10px; border-radius: 9999px; background-color: #ecfdf5; color: #047857; font-size: 12px; font-weight: 600;">
-          ${reachedTarget ? "🎯 Alcanzó tu precio objetivo" : "📉 Bajada de precio detectada"}
+        <span style="display: inline-block; padding: 4px 10px; border-radius: 6px; border: 1px solid #16a34a; background-color: #f0fdf4; color: #16a34a; font-family: monospace; font-size: 11px; font-weight: 700; letter-spacing: 0.04em;">
+          ${badgeLabel}
         </span>
       </div>
 
@@ -69,7 +85,7 @@ export async function sendPriceDropAlertEmail(
       </h1>
 
       <p style="font-size: 14px; color: #52525b; margin: 0 0 20px 0;">
-        Detectamos una actualización en <strong>${safeStore}</strong>:
+        Detectamos una oportunidad verificada en <strong>${safeStore}</strong>:
       </p>
 
       <div style="border: 1px solid #e4e4e7; border-radius: 12px; padding: 18px; margin-bottom: 24px; background-color: #fafafa;">
@@ -78,27 +94,32 @@ export async function sendPriceDropAlertEmail(
             ? `<img src="${escapeHtml(input.imageUrl)}" alt="${safeTitle}" style="max-height: 160px; width: auto; display: block; margin: 0 auto 16px auto; border-radius: 8px;" />`
             : ""
         }
-        <div style="font-size: 28px; font-weight: 700; color: #059669;">
+        <div style="font-size: 28px; font-weight: 700; color: #16a34a; font-variant-numeric: tabular-nums;">
           ${escapeHtml(formattedNew)}
         </div>
         ${
           input.previousPrice > input.newPrice
-            ? `<div style="font-size: 13px; color: #71717a; text-decoration: line-through; margin-top: 4px;">Antes: ${escapeHtml(formattedPrev)}</div>`
+            ? `<div style="font-size: 13px; color: #71717a; text-decoration: line-through; margin-top: 4px; font-variant-numeric: tabular-nums;">Antes: ${escapeHtml(formattedPrev)}</div>`
+            : ""
+        }
+        ${
+          safeInstallments
+            ? `<div style="font-size: 12px; font-weight: 600; color: #09090b; margin-top: 8px;">💳 ${safeInstallments}</div>`
             : ""
         }
         ${
           input.targetPrice !== null
-            ? `<div style="font-size: 12px; color: #047857; margin-top: 8px;">Tu meta configurada: ${escapeHtml(formatPrice(input.targetPrice, input.currency))}</div>`
+            ? `<div style="font-size: 12px; color: #16a34a; margin-top: 8px; font-variant-numeric: tabular-nums;">Tu meta configurada: ${escapeHtml(formatPrice(input.targetPrice, input.currency))}</div>`
             : ""
         }
       </div>
 
-      <a href="${escapeHtml(ctaUrl)}" style="display: inline-block; background-color: #18181b; color: #ffffff; text-decoration: none; font-size: 14px; font-weight: 600; padding: 12px 22px; border-radius: 10px;">
-        Ir a comprar en ${safeStore} →
+      <a href="${escapeHtml(ctaUrl)}" style="display: inline-block; background-color: #ff4f00; color: #ffffff; text-decoration: none; font-size: 14px; font-weight: 600; padding: 12px 22px; border-radius: 8px;">
+        Ver oferta en ${safeStore} →
       </a>
 
-      <p style="font-size: 12px; color: #a1a1aa; margin-top: 28px;">
-        Enviado automáticamente por PrecioRadar. Los precios pueden variar según stock de la tienda.
+      <p style="font-size: 12px; color: #71717a; margin-top: 28px;">
+        Enviado automáticamente por PrecioRadar. Los precios y cuotas pueden variar según stock de la tienda.
       </p>
     </div>
   `;

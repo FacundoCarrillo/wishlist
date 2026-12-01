@@ -48,10 +48,9 @@ import {
 } from "@/lib/wishlist";
 import {
   fetchSharedListClaimsFromCloud,
-  fetchUnlockedShippingAddressFromCloud,
-  insertSharedListClaimInCloud,
   loadLocalWishlistState,
   saveLocalWishlistState,
+  submitSharedListClaimToServer,
 } from "@/lib/wishlist-storage";
 import {
   buildWhatsAppShareUrl,
@@ -108,10 +107,11 @@ export function SharedListView({
 
   const localClaimsKey = `precioradar_claims_v2_${slug}`;
   const mySessionClaimsKey = `precioradar_my_claims_v2_${slug}`;
+  const myUnlockedAddressKey = `precioradar_unlocked_addr_${slug}`;
 
   const eventMeta = getEventTypeMeta(payload.et);
   const themeMeta = getCoverThemeMeta(payload.ct);
-  const hasProtectedAddress = Boolean(payload.ha || payload.sa);
+  const hasProtectedAddress = Boolean(payload.ha);
   const hasGuestContributed = myClaimedItemIds.length > 0;
 
   // Hidratar URL actual, cuenta regresiva, reservas locales y refrescar desde Supabase
@@ -139,6 +139,17 @@ export function SharedListView({
         }
       } catch {
         // Ignorar
+      }
+
+      if (sessionMine.length > 0 && payload.ha) {
+        try {
+          const cachedAddr = window.sessionStorage.getItem(myUnlockedAddressKey);
+          if (cachedAddr && active) {
+            setUnlockedAddress(cachedAddr);
+          }
+        } catch {
+          // Ignorar
+        }
       }
 
       try {
@@ -169,20 +180,9 @@ export function SharedListView({
           if (active && freshClaims) {
             setClaims(freshClaims);
           }
-          if (sessionMine.length > 0 && payload.ha) {
-            const addr = await fetchUnlockedShippingAddressFromCloud(
-              supabase,
-              slug
-            );
-            if (active && addr) {
-              setUnlockedAddress(addr);
-            }
-          }
         } catch {
           // Modo local activo
         }
-      } else if (sessionMine.length > 0 && payload.sa) {
-        setUnlockedAddress(payload.sa);
       }
     }
 
@@ -194,10 +194,10 @@ export function SharedListView({
     slug,
     payload.ed,
     payload.ha,
-    payload.sa,
     isCloudBacked,
     localClaimsKey,
     mySessionClaimsKey,
+    myUnlockedAddressKey,
   ]);
 
   const progress = useMemo(
@@ -214,10 +214,10 @@ export function SharedListView({
       if (!claimDialogItem) return;
 
       let savedRecord: GiftClaimRecord | null = null;
+      let serverUnlockedAddr: string | null = null;
 
       if (isCloudBacked) {
-        const supabase = createClient();
-        savedRecord = await insertSharedListClaimInCloud(supabase, {
+        const result = await submitSharedListClaimToServer({
           slug,
           itemId: claimDialogItem.i,
           claimType: input.claimType,
@@ -227,6 +227,8 @@ export function SharedListView({
           currency: claimDialogItem.c,
           isAnonymous: Boolean(payload.sm || input.isAnonymous),
         });
+        savedRecord = result.claim;
+        serverUnlockedAddr = result.shippingAddress;
       }
 
       const finalRecord: GiftClaimRecord = savedRecord ?? {
@@ -261,20 +263,16 @@ export function SharedListView({
         return next;
       });
 
-      // Desbloquear dirección de envío si la lista tiene una configurada
-      if (payload.ha && isCloudBacked) {
+      if (serverUnlockedAddr) {
+        setUnlockedAddress(serverUnlockedAddr);
         try {
-          const supabase = createClient();
-          const addr = await fetchUnlockedShippingAddressFromCloud(
-            supabase,
-            slug
+          window.sessionStorage.setItem(
+            myUnlockedAddressKey,
+            serverUnlockedAddr
           );
-          if (addr) setUnlockedAddress(addr);
         } catch {
           // Ignorar
         }
-      } else if (payload.sa) {
-        setUnlockedAddress(payload.sa);
       }
 
       celebrateGiftReserved();
@@ -290,10 +288,9 @@ export function SharedListView({
       isCloudBacked,
       slug,
       payload.sm,
-      payload.ha,
-      payload.sa,
       localClaimsKey,
       mySessionClaimsKey,
+      myUnlockedAddressKey,
     ]
   );
 

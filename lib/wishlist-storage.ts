@@ -327,80 +327,49 @@ function mapCloudRowsToWishlist(
 }
 
 export async function syncProductToCloud(
-  supabase: SupabaseClient<Database>,
-  userId: string,
+  _supabase: SupabaseClient<Database>,
+  _userId: string,
   product: WishlistProduct,
-  userEmail?: string | null
+  _userEmail?: string | null
 ): Promise<{ productId: string | null; wishlistItemId: string | null }> {
-  const { data: upsertedProduct, error: productError } = await supabase
-    .from("products")
-    .upsert(
-      {
+  void _supabase;
+  void _userId;
+  void _userEmail;
+
+  try {
+    const response = await fetch("/api/wishlist/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
         url: product.productUrl,
         title: product.name,
-        image_url: product.imageUrl || null,
-        store_domain: product.store,
-        current_price: product.currentPrice,
+        imageUrl: product.imageUrl || null,
+        storeDomain: product.store,
+        currentPrice: product.currentPrice,
         currency: product.currency,
-        last_checked_at: new Date().toISOString(),
-      },
-      { onConflict: "url" }
-    )
-    .select("id")
-    .single();
+        collection: product.collection || "Setup",
+        targetPrice: product.targetPrice ?? null,
+        alertWhatsapp: product.alertWhatsapp ?? null,
+        notifyInstallments: Boolean(product.notifyInstallments),
+      }),
+    });
 
-  if (productError || !upsertedProduct) {
-    return { productId: null, wishlistItemId: null };
-  }
+    if (!response.ok) {
+      return { productId: null, wishlistItemId: null };
+    }
 
-  const productId = upsertedProduct.id;
-
-  await supabase.from("price_history").insert({
-    product_id: productId,
-    price: product.currentPrice,
-  });
-
-  const { data: wishlistRow, error: wishlistError } = await supabase
-    .from("wishlist_items")
-    .upsert(
-      {
-        user_id: userId,
-        product_id: productId,
-        collection_name: product.collection || "Setup",
-        target_price: product.targetPrice ?? null,
-        alert_email: userEmail ?? null,
-        alert_whatsapp: product.alertWhatsapp ?? null,
-        notify_installments: Boolean(product.notifyInstallments),
-      },
-      { onConflict: "user_id,product_id" }
-    )
-    .select("id")
-    .single();
-
-  if (wishlistError) {
-    const fallback = await supabase
-      .from("wishlist_items")
-      .upsert(
-        {
-          user_id: userId,
-          product_id: productId,
-          target_price: product.targetPrice ?? null,
-        },
-        { onConflict: "user_id,product_id" }
-      )
-      .select("id")
-      .single();
+    const payload = (await response.json()) as {
+      productId?: string | null;
+      wishlistItemId?: string | null;
+    };
 
     return {
-      productId,
-      wishlistItemId: fallback.data?.id ?? null,
+      productId: payload.productId ?? null,
+      wishlistItemId: payload.wishlistItemId ?? null,
     };
+  } catch {
+    return { productId: null, wishlistItemId: null };
   }
-
-  return {
-    productId,
-    wishlistItemId: wishlistRow?.id ?? null,
-  };
 }
 
 export async function updateCloudTargetPrice(
@@ -523,77 +492,55 @@ export async function fetchSharedListClaimsFromCloud(
   }
 }
 
-export async function insertSharedListClaimInCloud(
-  supabase: SupabaseClient<Database>,
-  params: {
-    slug: string;
-    itemId: string;
-    claimType: "full" | "group";
-    guestName: string;
-    guestMessage?: string | null;
-    contributionAmount?: number | null;
-    currency: string;
-    isAnonymous?: boolean;
-  }
-): Promise<GiftClaimRecord | null> {
-  try {
-    const { data, error } = await supabase
-      .from("shared_list_claims")
-      .insert({
-        list_slug: params.slug,
-        item_id: params.itemId,
-        claim_type: params.claimType,
-        guest_name: params.guestName.trim(),
-        guest_message: params.guestMessage?.trim() || null,
-        contribution_amount:
+export async function submitSharedListClaimToServer(params: {
+  slug: string;
+  itemId: string;
+  claimType: "full" | "group";
+  guestName: string;
+  guestMessage?: string | null;
+  contributionAmount?: number | null;
+  currency: string;
+  isAnonymous?: boolean;
+}): Promise<{
+  claim: GiftClaimRecord;
+  shippingAddress: string | null;
+}> {
+  const response = await fetch(
+    `/api/shared-lists/${encodeURIComponent(params.slug)}/claim`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        itemId: params.itemId,
+        claimType: params.claimType,
+        guestName: params.guestName.trim(),
+        guestMessage: params.guestMessage?.trim() || null,
+        contributionAmount:
           params.claimType === "group"
             ? Number(params.contributionAmount)
             : null,
         currency: params.currency,
-        is_anonymous: Boolean(params.isAnonymous),
-      })
-      .select(
-        "id, item_id, claim_type, guest_name, guest_message, contribution_amount, currency, is_anonymous, created_at"
-      )
-      .single();
+        isAnonymous: Boolean(params.isAnonymous),
+      }),
+    }
+  );
 
-    if (error || !data) return null;
+  const payload = (await response.json()) as {
+    claim?: GiftClaimRecord;
+    shippingAddress?: string | null;
+    error?: string;
+  };
 
-    return {
-      id: data.id,
-      itemId: data.item_id,
-      claimType: data.claim_type === "group" ? "group" : "full",
-      guestName: data.guest_name,
-      guestMessage: data.guest_message,
-      contributionAmount:
-        data.contribution_amount !== null
-          ? Number(data.contribution_amount)
-          : null,
-      currency: data.currency,
-      isAnonymous: data.is_anonymous,
-      createdAt: data.created_at,
-    };
-  } catch {
-    return null;
+  if (!response.ok || !payload.claim) {
+    throw new Error(
+      payload.error || "No pudimos guardar la reserva en el servidor."
+    );
   }
-}
 
-export async function fetchUnlockedShippingAddressFromCloud(
-  supabase: SupabaseClient<Database>,
-  slug: string
-): Promise<string | null> {
-  try {
-    const { data, error } = await supabase
-      .from("shared_list_addresses")
-      .select("shipping_address")
-      .eq("list_slug", slug)
-      .maybeSingle();
-
-    if (error || !data) return null;
-    return data.shipping_address;
-  } catch {
-    return null;
-  }
+  return {
+    claim: payload.claim,
+    shippingAddress: payload.shippingAddress ?? null,
+  };
 }
 
 export async function updateCloudItemCollection(
